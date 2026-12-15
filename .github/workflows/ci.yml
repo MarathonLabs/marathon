@@ -37,9 +37,12 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: little-core-labs/get-git-tag@v3.0.2
+      - name: Resolve release tag
         id: tag
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          echo "GIT_TAG_NAME=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
       - name: deliver maven
         run: |
           bash .buildsystem/deploy-sonatype.sh
@@ -55,11 +58,20 @@ jobs:
         env:
           BUGSNAG_TOKEN: ${{ secrets.BUGSNAG_TOKEN }}
       - name: deliver cli
-        uses: softprops/action-gh-release@v1
-        with:
-          files: cli/build/distributions/marathon-*.zip
+        run: |
+          shopt -s nullglob
+          files=(cli/build/distributions/marathon-*.zip)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::warning::No files match cli/build/distributions/marathon-*.zip"
+            exit 0
+          fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "" \
+            || gh release view "$GITHUB_REF_NAME" >/dev/null
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
       - uses: actions/checkout@v4
         with:
           repository: 'Malinskiy/homebrew-tap'
@@ -82,21 +94,3 @@ jobs:
           git config --global user.email 'malinskiy@users.noreply.github.com'
           git commit -am "Brew formula update for marathon version ${{ steps.tag.outputs.tag }}"
           git push
-
-  notify:
-    needs: cd-release
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v3
-      - uses: little-core-labs/get-git-tag@v3.0.2
-        if: ${{ startsWith(github.ref, 'refs/tags/') }}
-      - name: Set output
-        run: echo "version=$GIT_TAG_NAME" >> $GITHUB_OUTPUT
-      - name: Send Telegram Release message
-        uses: appleboy/telegram-action@master
-        with:
-          to: ${{ secrets.TELEGRAM_TO }}
-          token: ${{ secrets.TELEGRAM_TOKEN }}
-          message: |
-            New Marathon version ${{ steps.notify.outputs.version }} has been submitted to Maven central and will be available soon https://github.com/MarathonLabs/marathon/releases/
-
